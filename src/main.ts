@@ -5,7 +5,6 @@ import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { LOGGER_PROVIDER } from '@lido-nestjs/logger';
 import { SWAGGER_URL } from 'http/common/swagger';
-import { TRUST_PROXY } from 'http/common/throttler/trust-proxy';
 import { swaggerCacheControlHook } from 'http/common/hooks';
 import { ConfigService } from 'common/config';
 import { redirectConsoleToLogger } from 'common/logger';
@@ -19,7 +18,7 @@ import { setupServiceUnavailableMiddleware } from './common/middlewares/service-
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ forceCloseConnections: true, trustProxy: TRUST_PROXY }),
+    new FastifyAdapter({ forceCloseConnections: true, trustProxy: false }),
     {
       bufferLogs: true,
     },
