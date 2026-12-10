@@ -2,13 +2,22 @@ import { CHAINS } from '@lido-nestjs/constants';
 
 export const ESTIMATE_ACCOUNT = '0x87c0e047F4e4D3e289A56a36570D4CB957A37Ef1';
 
-// Baseline: ~481k gas observed on devnet; stETH gets ~25% headroom.
-// wstETH provisionally keeps an additional 25% allowance for unwrapping.
-// TODO(Glamsterdam): validate both permit paths and batches on a final-fork devnet.
-// Reason: EIP-2780, EIP-7708, EIP-7976, EIP-8037, and EIP-8038 reprice gas.
-// Update: calibrate these per-request limits; see glamsterdam-readiness-scope.md.
-export const WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_DEFAULT = 600000;
-export const WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_DEFAULT = 750000;
+// Fallback gas for a requestWithdrawals*WithPermit transaction: the first request carries
+// the fixed cost (permit, token transfer, owner bookkeeping), every further request only the
+// per-request cost. A flat per-request value would either under-provision small batches or
+// overshoot the block gas limit for large ones.
+//
+// Measured under the Amsterdam gas schedule (EIP-8037 prices a new storage slot at 97,920
+// state gas) with eth_estimateGas + state overrides on Sepolia block 12309514, 1/2/5/10/20
+// requests from a fresh holder; cost is linear in the request count:
+//   stETH  1,037,466 for the first request + 477,737 per further request
+//   wstETH 1,081,999 for the first request + 503,759 per further request
+// The same calls before Amsterdam: stETH 327,411 + 119,459, wstETH 367,271 + 154,929.
+// Limits below add ~15% headroom. Re-measure if EIP-8037 changes before mainnet.
+export const WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_FIRST = 1_200_000;
+export const WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_NEXT = 550_000;
+export const WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_FIRST = 1_250_000;
+export const WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_NEXT = 580_000;
 
 type PermitData = {
   r: string;

@@ -20,10 +20,12 @@ describe('EstimateService', () => {
   };
 
   it.each([
-    ['steth', 1, 600000],
-    ['steth', 3, 1800000],
-    ['wsteth', 1, 750000],
-    ['wsteth', 3, 2250000],
+    ['steth', 1, 1200000],
+    ['steth', 3, 2300000],
+    ['steth', 256, 141450000],
+    ['wsteth', 1, 1250000],
+    ['wsteth', 3, 2410000],
+    ['wsteth', 256, 149150000],
   ])('returns the Hoodi fallback for %s with %i requests', async (token, requestCount, gasLimit) => {
     const { service, estimateGas } = createService(CHAINS.Hoodi);
 
@@ -32,14 +34,36 @@ describe('EstimateService', () => {
     expect(estimateGas.requestWithdrawalsWstETHWithPermit).not.toHaveBeenCalled();
   });
 
+  // eth_estimateGas on Sepolia block 12309514 (Amsterdam gas schedule), see estimate.constants.ts
   it.each([
-    ['steth', 'requestWithdrawalsWithPermit', 600000],
-    ['wsteth', 'requestWithdrawalsWstETHWithPermit', 750000],
+    ['steth', 1, 1037466],
+    ['steth', 2, 1515192],
+    ['steth', 5, 2948381],
+    ['steth', 10, 5337061],
+    ['steth', 20, 10114473],
+    ['wsteth', 1, 1081999],
+    ['wsteth', 2, 1585752],
+    ['wsteth', 5, 3097015],
+    ['wsteth', 10, 5615786],
+    ['wsteth', 20, 10653424],
+  ])(
+    'keeps 10%%+ headroom over measured Amsterdam gas for %s with %i requests',
+    async (token, requestCount, measured) => {
+      const { service } = createService(CHAINS.Hoodi);
+
+      const { gasLimit } = await service.getEstimate({ token, requestCount });
+      expect(gasLimit).toBeGreaterThanOrEqual(Math.ceil(measured * 1.1));
+    },
+  );
+
+  it.each([
+    ['steth', 'requestWithdrawalsWithPermit', 1750000],
+    ['wsteth', 'requestWithdrawalsWstETHWithPermit', 1830000],
   ] as const)('uses the updated %s fallback on RPC failure', async (token, method, fallback) => {
     const { service, estimateGas, logger } = createService(CHAINS.Mainnet);
     estimateGas[method].mockRejectedValue(new Error('RPC unavailable'));
 
-    await expect(service.getEstimate({ token, requestCount: 2 })).resolves.toEqual({ gasLimit: fallback * 2 });
+    await expect(service.getEstimate({ token, requestCount: 2 })).resolves.toEqual({ gasLimit: fallback });
     expect(estimateGas[method]).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalled();
   });
