@@ -6,8 +6,10 @@ import { ConfigService } from 'common/config';
 import {
   ESTIMATE_ACCOUNT,
   ESTIMATE_ACCOUNT_PERMITS,
-  WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_DEFAULT,
-  WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_DEFAULT,
+  WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_FIRST,
+  WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_NEXT,
+  WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_FIRST,
+  WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_NEXT,
 } from './estimate.constants';
 import { EstimateDto, EstimateOptionsDto } from './dto';
 import { BigNumber } from '@ethersproject/bignumber';
@@ -24,10 +26,10 @@ export class EstimateService {
   async getEstimate(params: EstimateOptionsDto): Promise<EstimateDto | null> {
     const { token, requestCount } = params;
     const isSteth = token === 'steth';
-    const helperGasLimit =
-      (isSteth
-        ? WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_DEFAULT
-        : WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_DEFAULT) * requestCount;
+    const [firstRequestGas, nextRequestGas] = isSteth
+      ? [WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_FIRST, WITHDRAWAL_QUEUE_REQUEST_STETH_PERMIT_GAS_LIMIT_NEXT]
+      : [WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_FIRST, WITHDRAWAL_QUEUE_REQUEST_WSTETH_PERMIT_GAS_LIMIT_NEXT];
+    const helperGasLimit = firstRequestGas + nextRequestGas * (requestCount - 1);
 
     const chainId = this.configService.get('CHAIN_ID');
     const permits = ESTIMATE_ACCOUNT_PERMITS[chainId];
