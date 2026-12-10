@@ -18,12 +18,11 @@ import { setupServiceUnavailableMiddleware } from './common/middlewares/service-
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ forceCloseConnections: true, trustProxy: true }),
+    new FastifyAdapter({ forceCloseConnections: true, trustProxy: false }),
     {
       bufferLogs: true,
     },
   );
-
   useContainer(app.select(AppModule), { fallbackOnErrors: true });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
 
