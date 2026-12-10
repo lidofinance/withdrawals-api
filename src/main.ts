@@ -18,7 +18,7 @@ import { setupServiceUnavailableMiddleware } from './common/middlewares/service-
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ forceCloseConnections: true, trustProxy: true }),
+    new FastifyAdapter({ forceCloseConnections: true, trustProxy: false }),
     {
       bufferLogs: true,
     },
