@@ -5,6 +5,21 @@ export type ResponseValidatorsData = Awaited<ConsensusMethodResult<'getStateVali
 export type IndexedValidator = ResponseValidatorsData[number];
 export type Validator = ResponseValidatorsData[number]['validator'];
 
+export type GloasBlockBody = {
+  signed_execution_payload_bid?: { message?: { parent_block_hash?: string } };
+};
+
+export type ReportAnchor = {
+  blockHash: string;
+  /** Highest slot the anchor depends on: the ref slot pre-Gloas, the first block after it post-Gloas. */
+  checkedUpToSlot: number;
+};
+
+export type CachedReportAnchor = {
+  refSlot: number;
+  blockHash: string;
+};
+
 /**
  * Spec reference:
  * https://github.com/ethereum/consensus-specs/blob/dev/specs/electra/beacon-chain.md#pendingpartialwithdrawal
