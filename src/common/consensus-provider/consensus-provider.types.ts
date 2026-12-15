@@ -5,6 +5,21 @@ export type ResponseValidatorsData = Awaited<ConsensusMethodResult<'getStateVali
 export type IndexedValidator = ResponseValidatorsData[number];
 export type Validator = ResponseValidatorsData[number]['validator'];
 
+export type GloasBlockBody = {
+  signed_execution_payload_bid?: { message?: { parent_block_hash?: string } };
+};
+
+export type ReportAnchor = {
+  blockHash: string;
+  /** Highest slot the anchor depends on: the ref slot pre-Gloas, the first block after it post-Gloas. */
+  checkedUpToSlot: number;
+};
+
+export type CachedReportAnchor = {
+  refSlot: number;
+  blockHash: string;
+};
+
 /**
  * Spec reference:
  * https://github.com/ethereum/consensus-specs/blob/dev/specs/electra/beacon-chain.md#pendingpartialwithdrawal
@@ -18,8 +33,21 @@ export interface PendingPartialWithdrawal {
 export interface BeaconStateSweepData {
   slot: string;
   next_withdrawal_validator_index?: string;
-  latest_full_slot?: string;
-  latest_withdrawals_root?: string;
+  // Gloas (EIP-7732) only — absent on pre-fork states
+  builder_pending_withdrawals_count: number;
+  exited_builder_withdrawals_count: number;
+  execution_payload_availability?: string;
+}
+
+export interface Builder {
+  balance: string;
+  withdrawable_epoch: string;
+}
+
+export interface IndexedBuilder {
+  index: string;
+  status: string;
+  builder: Builder;
 }
 
 /**
@@ -27,7 +55,11 @@ export interface BeaconStateSweepData {
  * https://github.com/ethereum/consensus-specs/blob/dev/specs/electra/beacon-chain.md#beaconstate
  * included only used properties
  */
-export interface BeaconState extends BeaconStateSweepData {
+export interface BeaconState {
+  slot: string;
+  next_withdrawal_validator_index?: string;
+  builder_pending_withdrawals?: unknown[];
+  execution_payload_availability?: string;
   pending_partial_withdrawals: PendingPartialWithdrawal[];
   validators: Validator[];
   balances: string[];
