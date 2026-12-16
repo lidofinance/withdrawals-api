@@ -11,6 +11,7 @@ import { EnvironmentVariables } from './env.validation';
 import { findNetworkConfig } from './networks/utils/find-network-config';
 import { KEYS_API_PATHS } from '../../jobs/validators/lido-keys/lido-keys.constants';
 import { NetworkConfig } from './networks';
+import { extractRpcUrlSecrets } from './rpc-url-secrets';
 
 export class ConfigService extends ConfigServiceSource<EnvironmentVariables> {
   networkConfig: NetworkConfig;
@@ -28,11 +29,9 @@ export class ConfigService extends ConfigServiceSource<EnvironmentVariables> {
   public get secrets(): string[] {
     const clAPIUrls = this.get('CL_API_URLS');
     const elAPIUrls = this.get('EL_RPC_URLS');
-    const keys = [...clAPIUrls, ...elAPIUrls].map((url) => {
-      const urlArr = url.split('/');
-      return urlArr[urlArr.length - 1];
-    });
-    return [this.get('SENTRY_DSN') ?? '', ...keys].filter((v) => v).map((v) => String(v));
+    const keys: string[] = [];
+    for (const url of [...clAPIUrls, ...elAPIUrls]) keys.push(...extractRpcUrlSecrets(url));
+    return [...new Set([this.get('SENTRY_DSN') ?? '', ...keys].filter(Boolean))];
   }
 
   public get<T extends keyof EnvironmentVariables>(key: T): EnvironmentVariables[T] {
