@@ -219,7 +219,7 @@ describe('ConsensusFetchService diagnostics', () => {
     const body = new PassThrough();
     let signal: { aborted: boolean };
     jest.spyOn(FetchService.prototype as any, 'request').mockImplementation(async (_url, init) => {
-      signal = init.signal;
+      signal = (init as { signal: { aborted: boolean } }).signal;
       return makeResponse(body);
     });
     await createService().request(path);
