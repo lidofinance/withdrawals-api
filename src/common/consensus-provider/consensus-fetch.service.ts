@@ -4,7 +4,10 @@ import { FetchModuleOptions, FetchService, RequestInfo } from '@lido-nestjs/fetc
 import { MiddlewareService } from '@lido-nestjs/middleware';
 import { AbortController } from 'node-abort-controller';
 import { Headers, RequestInit, Response } from 'node-fetch';
-import { AbortSignal } from 'node-fetch/externals'; // add this line
+import { AbortSignal } from 'node-fetch/externals';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import type { Readable } from 'node:stream';
 import { APP_USER_AGENT } from 'app/app.constants';
 import { ConfigService } from 'common/config';
 import { PrometheusService } from 'common/prometheus';
@@ -15,9 +18,21 @@ import {
   toResponseCodeClass,
 } from 'common/prometheus/rpc-metrics.util';
 import { CONSENSUS_REQUEST_TIMEOUT } from './consensus-provider.constants';
+import {
+  consensusEndpoint,
+  consensusErrorDetails,
+  consensusHttpObserver,
+  consensusOperation,
+  consensusResponseHeaders,
+  elapsedMs,
+  providerHost,
+  requestedProviderIds,
+} from './consensus-diagnostics';
 
 @Injectable()
 export class ConsensusFetchService extends FetchService {
+  private readonly observedResponses = new WeakSet<Response>();
+
   constructor(
     options: FetchModuleOptions,
     middlewareService: MiddlewareService<Promise<Response>>,
@@ -36,42 +51,141 @@ export class ConsensusFetchService extends FetchService {
   protected async request(url: RequestInfo, init?: RequestInit, attempt = 0) {
     const controller = new AbortController();
     const { signal } = controller;
-
-    const timeout = setTimeout(() => {
-      controller.abort();
-    }, CONSENSUS_REQUEST_TIMEOUT);
-
     const headers = new Headers(init?.headers);
     headers.set('User-Agent', APP_USER_AGENT);
+
+    const endpoint = consensusEndpoint(String(url));
+    const operation = consensusOperation.getStore();
+    const requestId = randomUUID();
+    const parent = attempt > 0 ? consensusHttpObserver.getStore() : undefined;
+    const requestGroupId = parent?.requestGroupId ?? requestId;
+    const fullUrl = this.resolveFullUrl(url, attempt);
+    const provider = normalizeRpcProvider(providerHost(fullUrl));
+    const context = {
+      service: 'consensus_fetch_service',
+      ...operation,
+      requestId,
+      requestGroupId,
+      endpoint,
+      httpMethod: init?.method ?? 'GET',
+      provider,
+      requestedProviderIds: requestedProviderIds(fullUrl),
+      httpAttempt: attempt + 1,
+    };
+    // Heavy state/validator requests and operation-scoped requests are visible
+    // at the default INFO level. Routine polling successes remain DEBUG.
+    const verbose = Boolean(operation) || endpoint.includes('/states/');
+    const logProgress = (message: string, details: Record<string, unknown>) => {
+      if (verbose) this.logger.log(message, details);
+      else this.logger.debug(message, details);
+    };
+    const startedAt = Date.now();
+    const started = performance.now();
+    let headersAt: number | undefined;
+    let responseStatus: number | undefined;
+    let responseHeaders: Record<string, string> = {};
+    const groupStartedAt = parent?.groupStartedAt ?? started;
+    let timedOut = false;
+    let fallbackStarted = false;
+    parent?.onFallback?.();
+    const phase = () =>
+      fallbackStarted ? 'provider_fallback' : headersAt === undefined ? 'waiting_for_headers' : 'reading_response';
+    const responseContext = () => ({
+      ...context,
+      responseStatus,
+      responseHeaders,
+      headersDurationMs: headersAt === undefined ? undefined : Math.round(headersAt - started),
+    });
+
+    logProgress('Consensus CL request started', { ...context, timeoutMs: CONSENSUS_REQUEST_TIMEOUT });
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      this.logger.warn('Consensus CL request timeout', {
+        ...responseContext(),
+        durationMs: elapsedMs(started),
+        phase: phase(),
+        timeoutMs: CONSENSUS_REQUEST_TIMEOUT,
+      });
+      controller.abort();
+    }, CONSENSUS_REQUEST_TIMEOUT);
+    // Useful when the pod is killed before end/error can be emitted.
+    const progress = verbose
+      ? setInterval(() => {
+          this.logger.log('Consensus CL request still in progress', {
+            ...responseContext(),
+            durationMs: elapsedMs(started),
+            phase: phase(),
+          });
+        }, 30_000)
+      : undefined;
+    progress?.unref();
+    const clearTimers = () => {
+      clearTimeout(timeout);
+      if (progress) clearInterval(progress);
+    };
 
     const apiLabels = {
       network: RPC_NETWORK_NAME,
       layer: 'cl',
       chain_id: String(this.configService.get('CHAIN_ID')),
-      provider: normalizeRpcProvider(this.resolveFullUrl(url, attempt)),
+      provider,
     };
-    const method = normalizeConsensusApiPath(String(url));
+    const method = normalizeConsensusApiPath(endpoint);
     const requestPayloadBytes = init?.body ? Buffer.byteLength(String(init.body)) : 0;
-    const startedAt = Date.now();
+
+    const recordHeaders = (status: number, safeHeaders: Record<string, string>) => {
+      headersAt = performance.now();
+      responseStatus = status;
+      responseHeaders = safeHeaders;
+      const details = responseContext();
+      if (status >= 400) this.logger.warn('Consensus CL HTTP error response', details);
+      else logProgress('Consensus CL response headers received', details);
+    };
 
     let result: Response;
     try {
-      result = await super.request(
-        url,
+      result = await consensusHttpObserver.run(
         {
-          ...init,
-          headers,
-          signal: signal as AbortSignal,
+          requestGroupId,
+          groupStartedAt,
+          onFallback: () => {
+            fallbackStarted = true;
+          },
+          onResponse: (response) =>
+            recordHeaders(response.statusCode, consensusResponseHeaders((name) => response.headers[name])),
+          onError: (error) =>
+            this.logger.warn('Consensus CL transport error', {
+              ...responseContext(),
+              durationMs: elapsedMs(started),
+              timedOut,
+              error: consensusErrorDetails(error),
+            }),
         },
-        attempt,
+        () =>
+          super.request(
+            url,
+            {
+              ...init,
+              headers,
+              signal: signal as AbortSignal,
+            },
+            attempt,
+          ),
       );
     } catch (error) {
-      clearTimeout(timeout);
+      clearTimers();
       const status = error instanceof HttpException ? error.getStatus() : undefined;
       this.observeBeaconApiMetrics(apiLabels, method, requestPayloadBytes, startedAt, {
         result: 'fail',
         responseCode: toResponseCodeClass(status),
         responsePayloadBytes: 0,
+      });
+      this.logger.warn('Consensus CL request failed', {
+        ...responseContext(),
+        durationMs: elapsedMs(started),
+        timedOut,
+        requestGroupDurationMs: elapsedMs(groupStartedAt),
+        error: consensusErrorDetails(error, status),
       });
       throw error;
     }
@@ -82,41 +196,90 @@ export class ConsensusFetchService extends FetchService {
       responsePayloadBytes: Number(result.headers.get('content-length')) || 0,
     });
 
-    const responseHeaders = Object.fromEntries(result.headers.entries());
-
-    this.logger.debug('Consensus request trace', {
-      requestUrl: String(url),
-      requestHeaders: Object.fromEntries(headers.entries()),
-      responseUrl: result.url, // safe here (logger removes secret api key)
-      responseStatus: result.status,
-      responseHeaders,
-    });
-
-    result.body.once('error', (error) => {
-      clearTimeout(timeout);
-      this.logger.error('Consensus response stream error', {
-        requestUrl: String(url),
-        requestHeaders: Object.fromEntries(headers.entries()),
-        responseUrl: result.url, // safe here (logger removes secret api key)
-        responseStatus: result.status,
-        responseHeaders,
-        error,
+    // The base client recursively calls this.request for provider fallback.
+    // Instrument the returned body only in the innermost successful attempt.
+    if (this.observedResponses.has(result)) {
+      clearTimers();
+      logProgress('Consensus CL request recovered via fallback', {
+        ...responseContext(),
+        durationMs: elapsedMs(started),
       });
-    });
+      return result;
+    }
+    this.observedResponses.add(result);
 
-    result.body.once('end', () => {
-      clearTimeout(timeout);
-      this.logger.debug('Consensus response stream completed', {
-        requestUrl: String(url),
-        requestHeaders: Object.fromEntries(headers.entries()),
-        responseUrl: result.url, // safe here (logger removes secret api key)
-        responseStatus: result.status,
-        responseHeaders,
-      });
-    });
-    result.body.once('close', () => clearTimeout(timeout));
+    // Also works if the HTTP transport does not emit native diagnostics.
+    if (headersAt === undefined) {
+      recordHeaders(result.status, consensusResponseHeaders((name) => result.headers.get(name)));
+    }
+
+    let finished = false;
+    const finish = (outcome: 'completed' | 'stream_error' | 'premature_close', error?: unknown) => {
+      if (finished) return;
+      finished = true;
+      clearTimers();
+      const details = {
+        ...responseContext(),
+        durationMs: elapsedMs(started),
+        streamDurationMs: elapsedMs(headersAt),
+        requestGroupDurationMs: elapsedMs(groupStartedAt),
+        timedOut,
+        outcome,
+      };
+      if (outcome === 'completed') {
+        logProgress('Consensus CL response stream completed', details);
+      } else {
+        this.logger.error('Consensus CL response stream failed', {
+          ...details,
+          error: error === undefined ? undefined : consensusErrorDetails(error),
+        });
+      }
+    };
+
+    // Do not add a data listener: that would put the stream into flowing mode
+    // before the JSON parser attaches and can lose data or change backpressure.
+    const body = result.body as Readable | null;
+    if (!body || body.readableEnded) {
+      finish('completed');
+    } else if (body.destroyed) {
+      finish('premature_close');
+    } else {
+      body.once('error', (error) => finish('stream_error', error));
+      body.once('end', () => finish('completed'));
+      body.once('close', () => finish(body.readableEnded ? 'completed' : 'premature_close'));
+    }
 
     return result;
+  }
+
+  // Keep the library's existing path-joining behavior, including the REST
+  // credential/network prefix. Base URL query parameters must be appended
+  // after the full Beacon API path, not before it.
+  protected getUrl(baseUrl: string, url: RequestInfo) {
+    if (
+      !baseUrl?.includes('?') ||
+      typeof url !== 'string' ||
+      /^[a-z][a-z0-9+.-]*:|^\/\//i.test(url)
+    ) {
+      return super.getUrl(baseUrl, url);
+    }
+
+    const baseSearch = new URL(baseUrl).search;
+    if (!baseSearch) return super.getUrl(baseUrl, url);
+
+    // Keep the original path and trailing-slash behavior of the base client.
+    const baseWithoutQuery = baseUrl.slice(0, baseUrl.indexOf('?'));
+    const joined = super.getUrl(baseWithoutQuery, url);
+    if (typeof joined !== 'string') return joined;
+
+    const full = new URL(joined);
+    // Keep endpoint-specific query parameters (e.g. id/status) and preserve
+    // repeated parameters. Request parameters take precedence over defaults.
+    const requestKeys = new Set(full.searchParams.keys());
+    new URLSearchParams(baseSearch).forEach((value, key) => {
+      if (!requestKeys.has(key)) full.searchParams.append(key, value);
+    });
+    return full.toString();
   }
 
   // Mirrors FetchService's own base-URL resolution (protected getBaseUrl/getUrl) so the

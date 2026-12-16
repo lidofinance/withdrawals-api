@@ -165,6 +165,7 @@ export class ValidatorsService {
             });
             return processValidatorsStream(stream);
           },
+          'head',
         );
         this.logMemoryUsage('validators loaded from CL', { validatorsCount: indexedValidators.length });
         const currentEpoch = this.genesisTimeService.getCurrentEpoch();

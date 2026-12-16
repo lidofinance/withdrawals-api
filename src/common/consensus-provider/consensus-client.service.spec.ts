@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConsensusService as ConsensusProviderService } from '@lido-nestjs/consensus';
 import { Readable } from 'stream';
+import { LOGGER_PROVIDER } from '@lido-nestjs/logger';
+import { HttpException } from '@nestjs/common';
 import { ConsensusClientService } from './consensus-client.service';
 import { ConsensusRetryService } from './consensus-retry.service';
 import { SpecService } from 'common/spec/spec.service';
@@ -9,11 +11,13 @@ describe('ConsensusClientService', () => {
   let moduleRef: TestingModule;
   let service: ConsensusClientService;
   let consensusProviderService: ConsensusProviderService;
+  const logger = { log: jest.fn(), error: jest.fn() };
 
   beforeEach(async () => {
     moduleRef = await Test.createTestingModule({
       providers: [
         ConsensusClientService,
+        { provide: LOGGER_PROVIDER, useValue: logger },
         {
           provide: ConsensusRetryService,
           useValue: { execute: jest.fn(async (_operation, callback) => callback()) },
@@ -119,5 +123,55 @@ describe('ConsensusClientService', () => {
 
     await expect(service.getStateSweepData('head', 100)).rejects.toThrow();
     expect(buildersStream.destroyed).toBe(true);
+    expect(logger.error).toHaveBeenCalledWith(
+      'Consensus state stream processing failed',
+      expect.objectContaining({ stage: 'builders', phase: 'parse', endpoint: '/eth/v1/beacon/states/3200/builders' }),
+    );
+  });
+
+  it('identifies failed beacon state HTTP fetches and retains the original error', async () => {
+    const error = new HttpException('Http Exception', 503);
+    jest.spyOn(consensusProviderService, 'fetchStream').mockRejectedValue(error);
+    await expect(service.getStateSweepData('head', 100)).rejects.toBe(error);
+    expect(logger.error).toHaveBeenCalledWith(
+      'Consensus state stream processing failed',
+      expect.objectContaining({
+        stage: 'beacon_state',
+        endpoint: '/eth/v2/debug/beacon/states/head',
+        phase: 'fetch',
+        durationMs: expect.any(Number),
+        error: expect.objectContaining({ status: 503 }),
+      }),
+    );
+  });
+
+  it('distinguishes malformed beacon state JSON from an HTTP fetch failure', async () => {
+    jest.spyOn(consensusProviderService, 'fetchStream').mockResolvedValue(
+      Readable.from(['{"data":{"slot":']) as any,
+    );
+    await expect(service.getStateSweepData('head', 100)).rejects.toThrow();
+    expect(logger.error).toHaveBeenCalledWith(
+      'Consensus state stream processing failed',
+      expect.objectContaining({ stage: 'beacon_state', phase: 'parse', endpoint: '/eth/v2/debug/beacon/states/head' }),
+    );
+  });
+
+  it('logs parse completion only after a successfully consumed beacon state', async () => {
+    jest.spyOn(consensusProviderService, 'fetchStream').mockResolvedValue(
+      Readable.from(['{"data":{"slot":"3199","next_withdrawal_validator_index":"42"}}']) as any,
+    );
+    await service.getStateSweepData('head', 100);
+    expect(logger.log).toHaveBeenCalledWith(
+      'Consensus state stream parsed',
+      expect.objectContaining({
+        stage: 'beacon_state',
+        durationMs: expect.any(Number),
+        parseDurationMs: expect.any(Number),
+      }),
+    );
+    expect(logger.log).toHaveBeenCalledWith(
+      'Consensus beacon state parsed',
+      expect.objectContaining({ slot: '3199' }),
+    );
   });
 });
