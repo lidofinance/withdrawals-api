@@ -240,10 +240,22 @@ export class ValidatorsService {
     const activeValidatorCount = this.validatorsStorageService.getActiveValidatorsCount();
     const now = Date.now();
     const withdrawalSweepState = await this.getWithdrawalSweepState();
+    // Consolidation sources get exit_epoch/withdrawable_epoch like exiting validators, but their
+    // balance moves to the target validator instead of the withdrawal vault, so it never becomes
+    // available for withdrawal-queue finalization.
+    const consolidationSourceIndexes = await this.getPendingConsolidationSourceIndexes();
+    let skippedConsolidationsCount = 0;
+    let skippedConsolidationsBalance = BigNumber.from(0);
 
     const withdrawableLidoValidatorIds: string[] = [];
     for (const item of lidoValidators) {
-      if (item.validator.withdrawable_epoch !== FAR_FUTURE_EPOCH.toString() && BigNumber.from(item.balance).gt(0)) {
+      const isWithdrawable =
+        item.validator.withdrawable_epoch !== FAR_FUTURE_EPOCH.toString() && BigNumber.from(item.balance).gt(0);
+
+      if (isWithdrawable && consolidationSourceIndexes.has(String(item.index))) {
+        skippedConsolidationsCount++;
+        skippedConsolidationsBalance = skippedConsolidationsBalance.add(parseGwei(item.balance));
+      } else if (isWithdrawable) {
         const withdrawableEpoch = +item.validator.withdrawable_epoch.toString();
         const estimatedWithdrawalTimestamp = getValidatorWithdrawalTimestamp({
           validatorIndex: BigNumber.from(item.index),
@@ -265,8 +277,20 @@ export class ValidatorsService {
       await unblock();
     }
 
+    this.logger.log('Skipped Lido validators pending consolidation', {
+      service: ValidatorsService.SERVICE_LOG_NAME,
+      pendingConsolidationsCount: consolidationSourceIndexes.size,
+      skippedLidoValidatorsCount: skippedConsolidationsCount,
+      skippedLidoBalanceEth: toEth(skippedConsolidationsBalance).toString(),
+    });
+
     this.validatorsStorageService.setFrameBalances(frameBalances);
     this.validatorsStorageService.setWithdrawableLidoValidatorIds(withdrawableLidoValidatorIds);
+  }
+
+  protected async getPendingConsolidationSourceIndexes(stateId = 'head'): Promise<Set<string>> {
+    const pendingConsolidations = await this.consensusClientService.getPendingConsolidations(stateId);
+    return new Set(pendingConsolidations.map(({ source_index }) => String(source_index)));
   }
 
   private enqueueValidatorsJob(job: () => Promise<void>): Promise<void> {
