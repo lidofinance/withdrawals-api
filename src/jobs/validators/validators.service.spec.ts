@@ -35,6 +35,7 @@ describe('ValidatorsService.updateValidators', () => {
         builder_pending_withdrawals_count: 2,
         exited_builder_withdrawals_count: 1,
       }),
+      getPendingConsolidations: jest.fn().mockResolvedValue([]),
     },
     config: { get: jest.fn() },
     consensusRetry: { execute: jest.fn(async (_operation, callback) => callback()) },
@@ -135,6 +136,67 @@ describe('ValidatorsService.updateValidators', () => {
     expect(mocks.storage.setMaxExitEpoch).not.toHaveBeenCalled();
     expect(mocks.storage.setLastUpdate).not.toHaveBeenCalled();
     expect(mocks.cache.saveDataToCache).not.toHaveBeenCalled();
+  });
+
+  describe('pending consolidations', () => {
+    const FRAME = 1;
+    const exitingValidator = (index: string, balanceGwei: string) => ({
+      index,
+      balance: balanceGwei,
+      status: 'active_exiting',
+      validator: { ...activeValidator.validator, exit_epoch: '252100', withdrawable_epoch: '252356' },
+    });
+
+    it('excludes Lido validators that are pending consolidation sources from frame balances', async () => {
+      const mocks = createMocks();
+      const realExit = exitingValidator('10', '32000000000');
+      // consolidation source: balance moves to the target validator, not the withdrawal vault
+      const consolidationSource = exitingValidator('11', '2048000000000');
+      processValidatorsStream.mockResolvedValue([activeValidator, realExit, consolidationSource]);
+      mocks.lidoKeys.getLidoValidatorsByKeys.mockResolvedValue([activeValidator, realExit, consolidationSource]);
+      mocks.consensusClient.getPendingConsolidations.mockResolvedValue([{ source_index: '11', target_index: '999' }]);
+      const service = createService(mocks);
+
+      await (service as any).updateValidators();
+
+      // queried at the same slot as the beacon state used for the sweep estimate
+      expect(mocks.consensusClient.getPendingConsolidations).toHaveBeenCalledWith('85206');
+      const frameBalances = mocks.storage.setFrameBalances.mock.calls[0][0];
+      expect(Object.keys(frameBalances)).toEqual([String(FRAME + 1)]);
+      expect(frameBalances[FRAME + 1].toString()).toBe('32000000000000000000');
+      expect(mocks.storage.setWithdrawableLidoValidatorIds).toHaveBeenCalledWith(['10']);
+      expect(mocks.storage.setLastUpdate).toHaveBeenCalled();
+    });
+
+    it('keeps all exiting validators when there are no pending consolidations', async () => {
+      const mocks = createMocks();
+      const validators = [exitingValidator('10', '32000000000'), exitingValidator('11', '32000000000')];
+      processValidatorsStream.mockResolvedValue(validators);
+      mocks.lidoKeys.getLidoValidatorsByKeys.mockResolvedValue(validators);
+      const service = createService(mocks);
+
+      await (service as any).updateValidators();
+
+      const frameBalances = mocks.storage.setFrameBalances.mock.calls[0][0];
+      expect(frameBalances[FRAME + 1].toString()).toBe('64000000000000000000');
+      expect(mocks.storage.setWithdrawableLidoValidatorIds).toHaveBeenCalledWith(['10', '11']);
+    });
+
+    it('keeps previous frame balances when pending consolidations cannot be fetched', async () => {
+      const mocks = createMocks();
+      const validators = [exitingValidator('10', '32000000000')];
+      processValidatorsStream.mockResolvedValue(validators);
+      mocks.lidoKeys.getLidoValidatorsByKeys.mockResolvedValue(validators);
+      mocks.consensusClient.getPendingConsolidations.mockRejectedValue(new Error('CL unavailable'));
+      const service = createService(mocks);
+
+      await (service as any).updateValidators();
+
+      expect(mocks.storage.setFrameBalances).not.toHaveBeenCalled();
+      expect(mocks.storage.setWithdrawableLidoValidatorIds).not.toHaveBeenCalled();
+      expect(mocks.storage.setLastUpdate).not.toHaveBeenCalled();
+      expect(mocks.cache.saveDataToCache).not.toHaveBeenCalled();
+    });
   });
 });
 

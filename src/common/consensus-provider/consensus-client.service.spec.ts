@@ -146,9 +146,7 @@ describe('ConsensusClientService', () => {
   });
 
   it('distinguishes malformed beacon state JSON from an HTTP fetch failure', async () => {
-    jest.spyOn(consensusProviderService, 'fetchStream').mockResolvedValue(
-      Readable.from(['{"data":{"slot":']) as any,
-    );
+    jest.spyOn(consensusProviderService, 'fetchStream').mockResolvedValue(Readable.from(['{"data":{"slot":']) as any);
     await expect(service.getStateSweepData('head', 100)).rejects.toThrow();
     expect(logger.error).toHaveBeenCalledWith(
       'Consensus state stream processing failed',
@@ -157,9 +155,9 @@ describe('ConsensusClientService', () => {
   });
 
   it('logs parse completion only after a successfully consumed beacon state', async () => {
-    jest.spyOn(consensusProviderService, 'fetchStream').mockResolvedValue(
-      Readable.from(['{"data":{"slot":"3199","next_withdrawal_validator_index":"42"}}']) as any,
-    );
+    jest
+      .spyOn(consensusProviderService, 'fetchStream')
+      .mockResolvedValue(Readable.from(['{"data":{"slot":"3199","next_withdrawal_validator_index":"42"}}']) as any);
     await service.getStateSweepData('head', 100);
     expect(logger.log).toHaveBeenCalledWith(
       'Consensus state stream parsed',
@@ -169,9 +167,20 @@ describe('ConsensusClientService', () => {
         parseDurationMs: expect.any(Number),
       }),
     );
-    expect(logger.log).toHaveBeenCalledWith(
-      'Consensus beacon state parsed',
-      expect.objectContaining({ slot: '3199' }),
-    );
+    expect(logger.log).toHaveBeenCalledWith('Consensus beacon state parsed', expect.objectContaining({ slot: '3199' }));
+  });
+
+  it('fetches pending consolidations for the given state', async () => {
+    const pendingConsolidations = [{ source_index: '11', target_index: '999' }];
+    jest.spyOn(consensusProviderService, 'fetch').mockResolvedValue({ data: pendingConsolidations } as any);
+
+    await expect(service.getPendingConsolidations('3200')).resolves.toEqual(pendingConsolidations);
+    expect(consensusProviderService.fetch).toHaveBeenCalledWith('/eth/v1/beacon/states/3200/pending_consolidations');
+  });
+
+  it('rejects a malformed pending consolidations response instead of treating it as empty', async () => {
+    jest.spyOn(consensusProviderService, 'fetch').mockResolvedValue({} as any);
+
+    await expect(service.getPendingConsolidations('head')).rejects.toThrow('malformed pending_consolidations');
   });
 });

@@ -9,8 +9,14 @@ import { parser } from 'stream-json';
 import { pick } from 'stream-json/filters/Pick';
 import { streamArray } from 'stream-json/streamers/StreamArray';
 import { processJsonStreamBeaconState } from './utils/process-json-stream-beacon-state';
-import { BeaconStateSweepData, IndexedBuilder, PendingPartialWithdrawal } from './consensus-provider.types';
 import {
+  BeaconStateSweepData,
+  IndexedBuilder,
+  PendingConsolidation,
+  PendingPartialWithdrawal,
+} from './consensus-provider.types';
+import {
+  API_GET_PENDING_CONSOLIDATIONS_URL,
   API_GET_PENDING_PARTIAL_WITHDRAWALS_URL,
   API_GET_STATE_BUILDERS_URL,
   API_GET_STATE_URL,
@@ -145,5 +151,23 @@ export class ConsensusClientService {
     }>(API_GET_PENDING_PARTIAL_WITHDRAWALS_URL(stateId));
 
     return result.data ?? [];
+  }
+
+  public async getPendingConsolidations(stateId: string): Promise<PendingConsolidation[]> {
+    return this.consensusRetryService.execute(
+      'get_pending_consolidations',
+      async () => {
+        const result = await this.consensusService.fetch<{
+          data?: PendingConsolidation[];
+        }>(API_GET_PENDING_CONSOLIDATIONS_URL(stateId));
+
+        if (!Array.isArray(result?.data)) {
+          throw new Error(`Consensus state ${stateId} returned malformed pending_consolidations response`);
+        }
+
+        return result.data;
+      },
+      stateId,
+    );
   }
 }
