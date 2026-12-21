@@ -11,6 +11,8 @@ export const API_GET_STATE_URL = (stateId: string) => `/eth/v2/debug/beacon/stat
 export const API_GET_STATE_BUILDERS_URL = (stateId: string) => `/eth/v1/beacon/states/${stateId}/builders`;
 export const API_GET_PENDING_PARTIAL_WITHDRAWALS_URL = (stateId: string) =>
   `/eth/v1/beacon/states/${stateId}/pending_partial_withdrawals`;
+export const API_GET_PENDING_CONSOLIDATIONS_URL = (stateId: string) =>
+  `/eth/v1/beacon/states/${stateId}/pending_consolidations`;
 
 /**
  * How many slots (ref slot included) to search back for a proposed block pre-Gloas. A full epoch

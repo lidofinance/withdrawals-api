@@ -30,6 +30,15 @@ export interface PendingPartialWithdrawal {
   withdrawable_epoch: string;
 }
 
+/**
+ * Spec reference:
+ * https://github.com/ethereum/consensus-specs/blob/dev/specs/electra/beacon-chain.md#pendingconsolidation
+ */
+export interface PendingConsolidation {
+  source_index: string;
+  target_index: string;
+}
+
 export interface BeaconStateSweepData {
   slot: string;
   next_withdrawal_validator_index?: string;
